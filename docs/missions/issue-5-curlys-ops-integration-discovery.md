@@ -47,6 +47,16 @@ documentation integration, not the implementation or customer-data boundaries.
 source, that data ownership/security decisions are explicit, and that the
 read-only scope does not imply cross-system writes; run `git diff --check`.
 
+**Producer implementation — 2026-12-02.** Following Tom's Nov 30 approval
+(`curlys-ops#588#issuecomment-7299310444`), the approved producer handoff
+(`#5#issuecomment-7299316046`), and Tom's 2026-12-02 build authorization,
+`GET /api/v1/ops/request-observations` (`order_form_request_observations/v1`)
+is implemented in `worker/src/ops-request-observations.js` and documented in
+[`docs/contracts/ops-request-observations-v1.md`](../contracts/ops-request-observations-v1.md).
+Live secret provisioning (`OPS_REQUEST_OBSERVATIONS_TOKEN`) and Cloudflare
+Worker deployment remain explicitly gated pending PR review and operator
+activation approval.
+
 **Escalation.** Stop before writing target/runtime changes if the target, owner,
 access boundary, or data authority is unclear; preserve the discovery findings
 and identify the exact missing decision.
