@@ -43,3 +43,5 @@ crons = ["0 14 * * 1-5"]
 #   FLOW_SHARED_SECRET - Shopify Flow webhook shared secret (SECRET)
 #   ORDER_FORM_ACTION_TOKEN - base64 of the staff PIN; /api/auth/login checks the PIN against it (SECRET)
 #   ORDER_FORM_SESSION_SECRET - HMAC key for 30-day staff session tokens; rotating it signs everyone out (SECRET)
+#   OPS_REQUEST_OBSERVATIONS_TOKEN - dedicated read-only Ops service bearer token for GET /api/v1/ops/request-observations (SECRET)
+#   OPS_REQUEST_OBSERVATIONS_CURSOR_SECRET - optional dedicated HMAC secret for Ops pagination cursors; falls back to domain-separated hash of OPS_REQUEST_OBSERVATIONS_TOKEN (SECRET)

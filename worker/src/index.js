@@ -5,6 +5,10 @@ import {
   invoiceCustomMessage,
   wrapStaffEmail
 } from "./emails.js";
+import {
+  OPS_REQUEST_OBSERVATIONS_PATH,
+  handleOpsRequestObservations
+} from "./ops-request-observations.js";
 
 const STOCKY_LOOKUP_CACHE = {
   lookup: null,
@@ -18,6 +22,11 @@ const MAX_ORDER_NOTE_LENGTH = 2000;
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    // Dedicated Ops read-only service export (server-to-server, private no-store, separate auth)
+    if (url.pathname === OPS_REQUEST_OBSERVATIONS_PATH) {
+      return handleOpsRequestObservations(request, env);
+    }
 
     // CORS preflight
     if (request.method === "OPTIONS") return new Response(null, { headers: cors() });
