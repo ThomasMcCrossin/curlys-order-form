@@ -436,9 +436,24 @@ function pruneExpiredSnapshots(nowMs) {
   }
 }
 
-function shopifyAdminBaseForOps(env) {
+function resolveShopifyApiVersion(env) {
   const version = String(env?.SHOPIFY_API_VERSION || DEFAULT_SHOPIFY_API_VERSION).trim();
-  return `https://${ALLOWED_OPS_STORE}/admin/api/${version}`;
+  if (!/^(?:\d{4}-\d{2}|unstable)$/.test(version)) {
+    throw new OpsEndpointError(
+      503,
+      "shopify_unconfigured",
+      "Configured Shopify API version is invalid."
+    );
+  }
+  return version;
+}
+
+function shopifyAdminBaseForOps(env) {
+  const version = resolveShopifyApiVersion(env);
+  return {
+    version,
+    baseUrl: `https://${ALLOWED_OPS_STORE}/admin/api/${version}`
+  };
 }
 
 async function fetchAllOpenShopifyDrafts(env, adminToken) {
@@ -448,10 +463,11 @@ async function fetchAllOpenShopifyDrafts(env, adminToken) {
     MAX_SHOPIFY_PAGES_CEILING,
     DEFAULT_MAX_SHOPIFY_PAGES
   );
+  const { version, baseUrl } = shopifyAdminBaseForOps(env);
   const drafts = [];
   const seenUrls = new Set();
   const seenDraftIds = new Set();
-  let nextUrl = `${shopifyAdminBaseForOps(env)}/draft_orders.json?status=open&limit=250`;
+  let nextUrl = `${baseUrl}/draft_orders.json?status=open&limit=250`;
   let pages = 0;
 
   while (nextUrl && pages < maxPages) {
@@ -469,6 +485,7 @@ async function fetchAllOpenShopifyDrafts(env, adminToken) {
     try {
       response = await fetch(nextUrl, {
         method: "GET",
+        redirect: "manual",
         headers: {
           "X-Shopify-Access-Token": adminToken,
           "Content-Type": "application/json"
@@ -531,7 +548,7 @@ async function fetchAllOpenShopifyDrafts(env, adminToken) {
 
     const rawNextUrl = nextUrlFromLinkHeader(response.headers.get("Link"));
     if (rawNextUrl) {
-      validateUpstreamPaginationUrl(rawNextUrl);
+      validateUpstreamPaginationUrl(rawNextUrl, version);
     }
     nextUrl = rawNextUrl;
   }
@@ -547,7 +564,7 @@ async function fetchAllOpenShopifyDrafts(env, adminToken) {
   return drafts;
 }
 
-function validateUpstreamPaginationUrl(rawUrl) {
+function validateUpstreamPaginationUrl(rawUrl, expectedVersion) {
   let parsed;
   try {
     parsed = new URL(rawUrl);
@@ -559,14 +576,17 @@ function validateUpstreamPaginationUrl(rawUrl) {
     );
   }
   if (
-    parsed.protocol !== "https:"
-    || parsed.hostname.toLowerCase() !== ALLOWED_OPS_STORE
-    || !parsed.pathname.startsWith("/admin/api/")
+    parsed.origin !== `https://${ALLOWED_OPS_STORE}`
+    || parsed.username
+    || parsed.password
+    || parsed.port
+    || parsed.pathname !== `/admin/api/${expectedVersion}/draft_orders.json`
+    || !trimOrNull(parsed.searchParams.get("page_info"))
   ) {
     throw new OpsEndpointError(
       409,
       "inconsistent_observation",
-      "Shopify pagination returned a continuation URL outside the authorized store."
+      "Shopify pagination returned a continuation URL outside the authorized draft orders endpoint."
     );
   }
 }
@@ -575,7 +595,8 @@ async function fetchOpsVariantDetailsMap(env, adminToken, variantIds) {
   const detailsMap = new Map();
   if (!variantIds.length) return detailsMap;
 
-  const endpoint = `${shopifyAdminBaseForOps(env)}/graphql.json`;
+  const { baseUrl } = shopifyAdminBaseForOps(env);
+  const endpoint = `${baseUrl}/graphql.json`;
   const query = `
     query($ids: [ID!]!) {
       nodes(ids: $ids) {
@@ -585,7 +606,6 @@ async function fetchOpsVariantDetailsMap(env, adminToken, variantIds) {
           sku
           barcode
           title
-          displayName
           inventoryItem {
             id
             legacyResourceId
@@ -609,6 +629,7 @@ async function fetchOpsVariantDetailsMap(env, adminToken, variantIds) {
     try {
       response = await fetch(endpoint, {
         method: "POST",
+        redirect: "manual",
         headers: {
           "X-Shopify-Access-Token": adminToken,
           "Content-Type": "application/json"
@@ -642,7 +663,10 @@ async function fetchOpsVariantDetailsMap(env, adminToken, variantIds) {
       );
     }
 
-    if (payload?.errors) {
+    const hasGraphQLErrors = Array.isArray(payload?.errors)
+      ? payload.errors.length > 0
+      : Boolean(payload?.errors);
+    if (hasGraphQLErrors) {
       throw new OpsEndpointError(
         502,
         "shopify_upstream_error",
@@ -687,7 +711,7 @@ async function fetchOpsVariantDetailsMap(env, adminToken, variantIds) {
         inventoryItemGid: inventoryIdentity?.gid ?? null,
         inventoryItemId: inventoryIdentity?.legacyId ?? null,
         productTitle: trimOrNull(node.product?.title),
-        variantTitle: normalizeVariantTitle(node.title || node.displayName),
+        variantTitle: normalizeVariantTitle(node.title),
         sku: trimOrNull(node.sku),
         barcode: trimOrNull(node.barcode),
         vendor: trimOrNull(node.product?.vendor)
@@ -715,8 +739,12 @@ function collectCatalogVariantIds(drafts) {
     const lineItems = Array.isArray(draft?.line_items) ? draft.line_items : [];
     for (const lineItem of lineItems) {
       if (isCustomSourceLine(lineItem)) continue;
-      const variantId = extractNumericId(lineItem?.variant_id ?? lineItem?.variantId);
-      if (variantId) uniqueIds.add(variantId);
+      const variantIdentity = extractTypedIdentity(
+        lineItem?.variant_admin_graphql_api_id,
+        lineItem?.variant_id ?? lineItem?.variantId,
+        "ProductVariant"
+      );
+      if (variantIdentity) uniqueIds.add(variantIdentity.legacyId);
     }
   }
   return Array.from(uniqueIds);
@@ -752,6 +780,7 @@ function normalizeObservedDraft(draft, variantDetailsMap, observedDate) {
   const customerName = joinedName ?? trimOrNull(draft?.customer?.name);
   const customerEmail = firstNonEmptyString(
     draft?.customer?.email,
+    draft?.email,
     getNoteAttribute(noteAttributes, "Customer Email")
   );
   const customerPhone = firstNonEmptyString(
@@ -767,7 +796,7 @@ function normalizeObservedDraft(draft, variantDetailsMap, observedDate) {
   const snoozed = Boolean(snoozeDate && snoozeDate.getTime() > observedDate.getTime());
 
   const draftCurrency = normalizeCurrency(
-    draft?.presentment_currency ?? draft?.currency
+    draft?.currency ?? draft?.presentment_currency
   );
 
   const rawLines = Array.isArray(draft?.line_items) ? draft.line_items : [];
@@ -892,7 +921,18 @@ function normalizeObservedLine(lineItem, variantDetailsMap, draftCurrency) {
 
 function isCustomSourceLine(lineItem) {
   if (lineItem?.custom === true) return true;
-  return !extractNumericId(lineItem?.variant_id ?? lineItem?.variantId);
+  if (lineItem?.custom === false) return false;
+  const variantIdentity = extractTypedIdentity(
+    lineItem?.variant_admin_graphql_api_id,
+    lineItem?.variant_id ?? lineItem?.variantId,
+    "ProductVariant"
+  );
+  const productIdentity = extractTypedIdentity(
+    lineItem?.product_admin_graphql_api_id,
+    lineItem?.product_id ?? lineItem?.productId,
+    "Product"
+  );
+  return !variantIdentity && !productIdentity;
 }
 
 function compareObservedRequests(a, b) {
@@ -1012,15 +1052,23 @@ function normalizeVariantTitle(value) {
 
 function normalizeLineQuantity(value) {
   const num = Number(value);
-  if (Number.isInteger(num) && num > 0) return num;
-  if (Number.isFinite(num) && num > 0) return Math.floor(num);
+  if (Number.isSafeInteger(num) && num > 0) return num;
+  if (Number.isFinite(num) && num > 0 && num <= Number.MAX_SAFE_INTEGER) {
+    return Math.max(1, Math.floor(num));
+  }
   return 1;
 }
 
 function normalizeCapturedPrice(value) {
   if (value == null) return null;
-  const s = String(value).trim().replace(",", ".");
+  let s = String(value).trim();
   if (!s) return null;
+  if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(s)) {
+    s = s.replace(/,/g, "");
+  } else if (/^\d+,\d+$/.test(s)) {
+    s = s.replace(",", ".");
+  }
+  if (!/^\d+(?:\.\d+)?$/.test(s)) return null;
   const n = Number(s);
   if (!Number.isFinite(n) || n < 0) return null;
   return n.toFixed(2);
@@ -1069,12 +1117,62 @@ function parseBoundedInt(raw, min, max, fallback) {
 
 function nextUrlFromLinkHeader(linkHeader) {
   if (!linkHeader) return null;
-  for (const part of String(linkHeader).split(",")) {
-    if (!part.includes('rel="next"')) continue;
-    const match = /<([^>]+)>/.exec(part);
-    return match?.[1] || null;
+  const raw = String(linkHeader);
+  const parts = splitLinkHeaderEntries(raw);
+  let matchedNext = false;
+
+  for (const part of parts) {
+    const relMatch = /;\s*rel\s*=\s*(?:"([^"]*)"|([^;\s,]+))/i.exec(part);
+    if (!relMatch) continue;
+    const relTokens = String(relMatch[1] ?? relMatch[2] ?? "")
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (!relTokens.includes("next")) continue;
+
+    matchedNext = true;
+    const targetMatch = /^\s*<([^>]+)>/.exec(part);
+    const target = targetMatch?.[1]?.trim() || "";
+    if (!target) {
+      throw new OpsEndpointError(
+        409,
+        "inconsistent_observation",
+        "Shopify pagination returned a malformed next Link header."
+      );
+    }
+    return target;
+  }
+
+  if (!matchedNext && /\brel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next\b)/i.test(raw)) {
+    throw new OpsEndpointError(
+      409,
+      "inconsistent_observation",
+      "Shopify pagination returned an unparseable next Link header."
+    );
   }
   return null;
+}
+
+function splitLinkHeaderEntries(header) {
+  const entries = [];
+  let current = "";
+  let inAngles = false;
+  let inQuotes = false;
+  for (let i = 0; i < header.length; i++) {
+    const ch = header[i];
+    if (ch === "<" && !inQuotes) inAngles = true;
+    else if (ch === ">" && !inQuotes) inAngles = false;
+    else if (ch === '"' && !inAngles) inQuotes = !inQuotes;
+    if (ch === "," && !inAngles && !inQuotes) {
+      if (current.trim()) entries.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) entries.push(current.trim());
+  return entries;
 }
 
 async function deriveCursorKey(env) {

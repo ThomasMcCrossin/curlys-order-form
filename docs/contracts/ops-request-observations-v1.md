@@ -108,6 +108,7 @@ Unknown or duplicate query parameters return `400 invalid_query_param`.
 ## Pagination, Replay & Failure Semantics
 
 - Opening an observation reads all scoped open Shopify drafts up to the upstream page cap, verifies no duplicate draft IDs across upstream pages, enriches catalog variants, freezes a bounded producer snapshot bound to `(observation_id, store, audience, scope, observed_at, total_count, snapshot_sha256)`, and serves deterministic pages.
+- **Per-isolate snapshot cache note:** The bounded snapshot cache lives in Worker isolate memory (no KV or Durable Object binding is required). Single-page observations (`<= 250` requests) return `complete: true` directly without storing a snapshot. For multi-page observations, continuations routed to a cold isolate or after snapshot eviction fail closed with `410 cursor_expired` rather than mixing pages across separate Shopify reads; Ops consumers should prefer `limit=250` and open a fresh observation on `410`.
 - A terminal page has `next_cursor: null` and `complete: true` **only** after all scoped upstream results are accounted for.
 - A true empty observation returns `requests: []`, `next_cursor: null`, `complete: true`.
 - Replaying a valid cursor within the snapshot TTL returns the identical page without re-reading Shopify.

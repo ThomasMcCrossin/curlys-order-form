@@ -946,3 +946,150 @@ test('existing form and staff dashboard continue working independently without O
     assert.equal(data.orders[0].name, '#D901');
   });
 });
+
+test('review hardening: malformed Link headers, redirects, strict continuation URLs, deleted catalog variants, and edge numeric parsing', async () => {
+  resetOpsObservationSnapshotCache();
+
+  // Malformed Link rel="next" fails closed instead of silently truncating
+  for (const badLink of [
+    '<>; rel="next"',
+    'not-angle-brackets; rel=next',
+    `<https://${ALLOWED_OPS_STORE}/admin/api/2026-07/customers.json?page_info=p2>; rel="next"`,
+    `<https://${ALLOWED_OPS_STORE}:8443/admin/api/2026-07/draft_orders.json?page_info=p2>; rel="next"`,
+    `<https://${ALLOWED_OPS_STORE}/admin/api/2026-07/draft_orders.json?status=open>; rel="next"`
+  ]) {
+    await withMockFetch(() => jsonResp(
+      { draft_orders: [{ id: 910, status: 'open', tags: 'order-request, pending', line_items: [] }] },
+      200,
+      { Link: badLink }
+    ), async () => {
+      const res = await worker.fetch(opsRequest(), BASE_ENV);
+      assert.equal(res.status, 409, `expected 409 for Link: ${badLink}`);
+      const body = await res.json();
+      assert.equal(body.error_code, 'inconsistent_observation');
+      assert.equal(body.complete, false);
+    });
+  }
+
+  // Unquoted RFC 8288 rel=next is followed properly
+  await withMockFetch(({ url, init }) => {
+    assert.equal(init.redirect, 'manual');
+    if (url.includes('page_info=unquoted2')) {
+      return jsonResp({
+        draft_orders: [{ id: 912, status: 'open', tags: 'order-request, pending', line_items: [] }]
+      });
+    }
+    return jsonResp(
+      { draft_orders: [{ id: 911, status: 'open', tags: 'order-request, pending', line_items: [] }] },
+      200,
+      { Link: `<https://${ALLOWED_OPS_STORE}/admin/api/2026-07/draft_orders.json?page_info=unquoted2>; rel=next` }
+    );
+  }, async () => {
+    const res = await worker.fetch(opsRequest(), BASE_ENV);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.complete, true);
+    assert.equal(body.requests.length, 2);
+  });
+
+  // 3xx redirect fails closed without following
+  await withMockFetch(({ init }) => {
+    assert.equal(init.redirect, 'manual');
+    return new Response(null, { status: 302, headers: { Location: 'https://evil.example/steal' } });
+  }, async () => {
+    const res = await worker.fetch(opsRequest(), BASE_ENV);
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).error_code, 'shopify_upstream_error');
+  });
+
+  // Invalid SHOPIFY_API_VERSION fails closed before fetch
+  await withMockFetch(() => {
+    throw new Error('Shopify must not be called');
+  }, async () => {
+    const res = await worker.fetch(opsRequest(), { ...BASE_ENV, SHOPIFY_API_VERSION: '../bad' });
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).error_code, 'shopify_unconfigured');
+  });
+
+  // Deleted-variant catalog line (custom: false, variant_id: null) keeps product ID;
+  // GID-only variant is enriched; fractional qty/comma price/hex price/draft.email/empty GraphQL errors handled cleanly
+  await withMockFetch(({ url, init, body }) => {
+    assert.equal(init.redirect, 'manual');
+    if (url.includes('/draft_orders.json')) {
+      return jsonResp({
+        draft_orders: [{
+          id: 920,
+          name: '#D920',
+          status: 'open',
+          tags: 'order-request, pending',
+          created_at: '2026-12-01T10:00:00Z',
+          updated_at: '2026-12-01T10:00:00Z',
+          currency: 'CAD',
+          presentment_currency: 'USD',
+          email: 'draft-top-level@fixture.invalid',
+          customer: null,
+          line_items: [
+            {
+              id: 9201,
+              custom: false,
+              product_id: 4401,
+              variant_id: null,
+              title: 'Discontinued Flavor',
+              quantity: 0.5,
+              price: '1,234.56'
+            },
+            {
+              id: 9202,
+              variant_admin_graphql_api_id: 'gid://shopify/ProductVariant/4502',
+              title: 'GID Only Line',
+              quantity: 2,
+              price: '0x10'
+            }
+          ]
+        }]
+      });
+    }
+    if (url.includes('/graphql.json')) {
+      assert.deepEqual(body.variables.ids, ['gid://shopify/ProductVariant/4502']);
+      return jsonResp({
+        errors: [],
+        data: {
+          nodes: [{
+            id: 'gid://shopify/ProductVariant/4502',
+            legacyResourceId: '4502',
+            sku: 'GID-SKU',
+            barcode: '000999888777',
+            title: null,
+            inventoryItem: { id: 'gid://shopify/InventoryItem/4602', legacyResourceId: '4602' },
+            product: { id: 'gid://shopify/Product/4702', legacyResourceId: '4702', title: 'GID Product', vendor: 'GID Vendor' }
+          }]
+        }
+      });
+    }
+    throw new Error(`Unexpected fetch ${url}`);
+  }, async () => {
+    const res = await worker.fetch(opsRequest(), BASE_ENV);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    const [req] = body.requests;
+    assert.equal(req.currency, 'CAD');
+    assert.equal(req.customer.email, 'draft-top-level@fixture.invalid');
+
+    const [deletedVarLine, gidLine] = req.lines;
+    assert.equal(deletedVarLine.is_custom, false);
+    assert.equal(deletedVarLine.shopify_product_gid, 'gid://shopify/Product/4401');
+    assert.equal(deletedVarLine.shopify_product_id, '4401');
+    assert.equal(deletedVarLine.shopify_variant_gid, null);
+    assert.equal(deletedVarLine.custom_text, null);
+    assert.equal(deletedVarLine.quantity, 1);
+    assert.equal(deletedVarLine.price, '1234.56');
+
+    assert.equal(gidLine.is_custom, false);
+    assert.equal(gidLine.shopify_variant_gid, 'gid://shopify/ProductVariant/4502');
+    assert.equal(gidLine.shopify_inventory_item_gid, 'gid://shopify/InventoryItem/4602');
+    assert.equal(gidLine.variant_title, null);
+    assert.equal(gidLine.sku, 'GID-SKU');
+    assert.equal(gidLine.barcode, '000999888777');
+    assert.equal(gidLine.price, null);
+  });
+});

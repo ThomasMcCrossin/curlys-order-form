@@ -72,7 +72,7 @@ entry, inventory/dashboard mutation workflows, Stocky, scheduled jobs and live
 sends remain unverified. Keep documentation-only work separate from harness
 code changes; no product-code change is required for this launch path.
 
-## Discovery scaffold — not ready for implementation
+## Curlys Ops integration — producer implemented, live activation held
 
 | Issue | Mission | Scope | Readiness |
 | --- | --- | --- | --- |

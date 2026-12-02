@@ -3,13 +3,10 @@
 **Task.** Define a target-aware, minimal integration boundary between the Order
 Form and Curlys Ops.
 
-**Status.** Target source discovery recorded 2026-10-07; not dispatchable for
-implementation. The current concept at
-[`docs/integration-curlys-ops.md`](../integration-curlys-ops.md) includes the current
-Ops owner's source-only packet (`relay_05bac4e54861`, Dispatch
-`ctx_dc7a8c6a414d`, revision `52dae3d484fa3579ad85a73449bc93979ce60efa`).
-No request-feed endpoint or approved Order Form principal was identified in the
-inspected target surfaces. No live target inspection or integration occurred.
+**Status.** Producer endpoint implemented on 2026-12-02 (see below); live
+secret provisioning and Cloudflare deployment remain held pending PR review and
+operator activation approval. Earlier discovery record (2026-10-07,
+`docs/integration-curlys-ops.md`) is preserved as provenance.
 
 **Scope.** After the target project and review path are explicitly authorized,
 inspect its existing data model, API/auth boundary, deployment, and operator
@@ -26,15 +23,15 @@ Curlys Ops contract.
 operator decisions, and an implementation-ready acceptance packet (if the
 operator approves proceeding).
 
-**Readiness.** Target source evidence is now available from the owning Ops
-captain. Owner answer `orderform5-request-visibility-v1` (2026-10-07) chooses full
-captured request/customer visibility, including names and data; the raw answer
-is preserved in the discovery document. Do not re-ask or strip that context.
-Implementation remains blocked on exact schema, identity/custom-item/lifecycle
-rules, transport, isolated auth/secret boundary and target acceptance. No
-implementation launch is authorized by this issue or stub. The owner challenged
-the premature retention question; no horizon was selected and no re-ask is due.
-Expiry remains out of scope unless a concrete approved storage design needs it.
+**Readiness.** Owner answer `orderform5-request-visibility-v1` (2026-10-07)
+chooses full captured request/customer visibility, including names and data;
+the raw answer is preserved in the discovery document. Do not re-ask or strip
+that context. The owner challenged the premature retention question; no horizon
+was selected and no re-ask is due. Expiry remains out of scope unless a concrete
+approved storage design needs it. Tom approved the dedicated read-only producer
+export on 2026-11-30 (`curlys-ops#588#issuecomment-7299310444`), recorded the
+producer handoff at `#5#issuecomment-7299316046`, and authorized building it on
+2026-12-02; live activation remains separately gated.
 
 **Source integration — 2026-11-08.** Fleet cleanup issue #676 explicitly authorizes
 merge/deployment tonight. The retained discovery commits are integrated on top of
